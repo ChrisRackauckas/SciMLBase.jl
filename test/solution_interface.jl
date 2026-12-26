@@ -272,6 +272,7 @@ end
         (:event, [:y], [0.0, 0.0, 0.0, 0.0]),
         (:event, [:y, :p], [0.0, 0.0, 0.0, 0.0]),
         (:event, [:y, :p, :p2], [7.0, 8.0, 0.0, 0.0]),
+        (:event, [:y, :q, :r], [0.0, 0.0, 0.0, 0.0]),
         (:other, [:y], [0.0, 0.0, 0.0, 0.0]),
         (:other, [:y, :q], [0.0, 0.0, 0.0, 0.0]),
         (:other, [:y, :q, :r], [0.0, 0.0, 11.0, 12.0]),
@@ -290,6 +291,10 @@ end
     end
     @test sol(1.0; idxs = :(r + 1)) == expected[4] + 1
     @test sol([1.0]; idxs = :(r + 1)).u == [expected[4] + 1]
+    stored = SymbolicIndexingInterface.parameter_values(sol.discretes)
+    for (i, name) in enumerate((:p, :p2, :q, :r))
+        name in saved || @test stored[i] == 0.0
+    end
 end
 
 struct PositionalClocks{S}
@@ -321,6 +326,57 @@ end
         @test sol([1.0]; idxs = :p).u == [7.0]
         @test sol(1.0; idxs = :q) == 0.0
     end
+end
+
+# These problems provide their symbols through symbolic_container. The
+# first has no function field, and the second differs from its function.
+struct NoFProblem{S} <: SciMLBase.AbstractODEProblem{Vector{Float64}, Float64, false}
+    sys::S
+end
+SymbolicIndexingInterface.symbolic_container(p::NoFProblem) = p.sys
+struct OverridingProblem{S, F} <: SciMLBase.AbstractODEProblem{Vector{Float64}, Float64, false}
+    sys::S
+    f::F
+end
+SymbolicIndexingInterface.symbolic_container(p::OverridingProblem) = p.sys
+
+struct NoFSolution{P, D, I} <: SciMLBase.AbstractODESolution{Float64, 2, Vector{Vector{Float64}}}
+    prob::P
+    discretes::D
+    interp::I
+    dense::Bool
+end
+SymbolicIndexingInterface.is_parameter_timeseries(::Type{<:NoFSolution}) = SymbolicIndexingInterface.Timeseries()
+SymbolicIndexingInterface.get_parameter_timeseries_collection(s::NoFSolution) = s.discretes
+SymbolicIndexingInterface.parameter_values(s::NoFSolution) = SymbolicIndexingInterface.parameter_values(s.discretes)
+function SymbolicIndexingInterface.with_updated_parameter_timeseries_values(
+        ::NoFSolution, ps, args::Pair...
+    )
+    for (_, value) in args
+        ps[1] = only(value)
+    end
+    return ps
+end
+
+@testset "Named history of a problem without an f field" begin
+    PTI = SymbolicIndexingInterface.ParameterTimeseriesIndex
+    named = SymbolCache([:x], [:p], :t; timeseries_parameters = Dict(:p => PTI(:event, 1)))
+    history = ParameterTimeseriesCollection((event = DiffEqArray([[7.0]], [0.0]),), [0.0])
+    interp = SciMLBase.LinearInterpolation([0.0, 1.0], [[3.0], [4.0]])
+    sol = NoFSolution(NoFProblem(named), history, interp, true)
+    @test !hasfield(typeof(sol.prob), :f)
+    @test sol(0.0; idxs = :p) == 7.0
+    @test sol([0.0]; idxs = :p).u == [7.0]
+    @test collect(eachindex(SciMLBase.interpolation_history(sol))) == [:event]
+
+    # The provider of the problem wins over the one stored in its function.
+    numbered = SymbolCache([:x], [:p], :t; timeseries_parameters = Dict(:p => PTI(2, 1)))
+    f = ODEFunction((u, p, t) -> u; sys = numbered)
+    sol = NoFSolution(OverridingProblem(named, f), history, interp, true)
+    ids = eachindex(SciMLBase.interpolation_history(sol))
+    @test all(id -> id isa Symbol, ids)
+    @test sol(0.0; idxs = :p) == 7.0
+    @test sol([0.0]; idxs = :p).u == [7.0]
 end
 
 struct ForwardedProblem{P, D} <: SciMLBase.AbstractODESolution{Float64, 2, Vector{Vector{Float64}}}

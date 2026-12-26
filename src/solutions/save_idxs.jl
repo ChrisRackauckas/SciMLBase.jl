@@ -553,7 +553,7 @@ function interpolation_history(sol)
         missing_prob || rethrow()
         EMPTY_SYMBOLCACHE
     end
-    return resolve_named_clocks(get_root_indp(provider), history)
+    return resolve_named_clocks(provider, history)
 end
 
 function create_parameter_timeseries_collection(sswf::SavedSubsystemWithFallback, ps, tspan)
@@ -621,16 +621,35 @@ function update_unplaced_clock(provider, ps, clock::UnplacedClock, val)
     end
 end
 
+# Parameter indexes of the time-series parameters outside the saved clocks.
+function unsaved_timeseries_parameter_indexes(sys, saved)
+    syms = parameter_symbols_or_nothing(sys)
+    syms === nothing && return ()
+    return [
+        parameter_index(sys, sym) for sym in syms
+            if (idx = timeseries_parameter_index(sys, sym)) !== nothing &&
+            !(idx.timeseries_idx in saved)
+    ]
+end
+
 # The clock of an unplaced buffer is unknown. It can only be applied whole,
-# so it is dropped once any clock is saved in part or none is saved.
+# so it is dropped once any clock is saved in part or none is saved. The
+# whole buffer may include parameters that were not saved, which keep
+# their original values.
 function update_unplaced_clock(sswf::SavedSubsystemWithFallback, ps, clock::UnplacedClock, val)
     ss = sswf.saved_subsystem
-    if ss.identity_partitions !== nothing
-        isempty(ss.identity_partitions) && return ps
-        templates = ss.timeseries_partition_templates
-        templates === nothing || isempty(templates) || return ps
+    saved = ss.identity_partitions
+    saved === nothing && return update_unplaced_clock(sswf.fallback, ps, clock, val)
+    isempty(saved) && return ps
+    templates = ss.timeseries_partition_templates
+    templates === nothing || isempty(templates) || return ps
+    unsaved = unsaved_timeseries_parameter_indexes(sswf.fallback, saved)
+    originals = [deepcopy(parameter_values(ps, idx)) for idx in unsaved]
+    ps = update_unplaced_clock(sswf.fallback, ps, clock, val)
+    for (idx, original) in zip(unsaved, originals)
+        set_parameter!(ps, original, idx)
     end
-    return update_unplaced_clock(sswf.fallback, ps, clock, val)
+    return ps
 end
 
 update_discrete(sol, ps, key, val) = with_updated_parameter_timeseries_values(sol, ps, key => val)
